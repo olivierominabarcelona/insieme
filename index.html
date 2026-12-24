@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="robots" content="noindex">
+<title>Insieme</title>
+<style>
+  :root { color-scheme: dark; --pink: #ff2d78; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; background: #000; color: #fff;
+    font: 17px/1.4 -apple-system, "SF Pro Rounded", system-ui, sans-serif; }
+  body { display: flex; flex-direction: column;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #stage { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; }
+  #screen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; display: none; }
+  #message { text-align: center; padding: 32px; max-width: 26em; }
+  #message .icon { font-size: 46px; }
+  #message h1 { font-size: 26px; margin: 12px 0 8px; font-weight: 800; }
+  #message p { margin: 0; color: #9a9aa0; }
+  #message .es { color: var(--pink); font-weight: 600; margin: 0 0 14px; }
+  #message #textEs { color: #6f6f76; font-style: italic; margin-top: 4px; }
+  button small { display: block; font-weight: 500; opacity: .7; font-size: 13px; }
+  #bar { display: flex; gap: 14px; padding: 16px; }
+  button { flex: 1; min-height: 64px; border: 0; border-radius: 18px; color: #fff;
+    background: rgba(255,255,255,.15); font: inherit; font-weight: 700; }
+  button.primary { background: #fff; color: #000; border-radius: 999px; }
+  button.warn { background: #ff9f0a; }
+  button.danger { background: #ff3b30; }
+  button:disabled { opacity: .4; }
+  #vol { padding: 10px 20px 0; text-align: center; }
+  #vol input { width: 100%; accent-color: var(--pink); }
+  #vol label { display: block; font-size: 12px; color: #6f6f76; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <div id="stage">
+    <video id="screen" playsinline autoplay></video>
+    <div id="message">
+      <div class="icon" id="icon">💞</div>
+      <h1 id="title">Insieme</h1>
+      <p class="es" id="titleEs">Juntos</p>
+      <p id="text">Tocca Entra per sentire e vedere quello che scrolla Oli.</p>
+      <p id="textEs">Toca Entrar para oír y ver lo que mira Oli.</p>
+    </div>
+  </div>
+  <div id="vol" hidden>
+    <input id="volume" type="range" min="0" max="2" step="0.05" value="1" aria-label="Volume di Oli">
+    <label for="volume">Volume di Oli e dei video · Volumen de Oli y de los vídeos</label>
+  </div>
+  <div id="bar">
+    <button id="join" class="primary">Entra<small>Entrar</small></button>
+    <button id="mic" hidden></button>
+    <button id="leave" class="danger" hidden>Esci<small>Salir</small></button>
+  </div>
+  <div id="audio"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+<script>
+// L'indirizzo e il token stanno dopo il # del link: il browser non li invia a nessun server,
+// quindi questa pagina in sé non contiene segreti.
+const params = new URLSearchParams(location.hash.slice(1));
+const serverUrl = params.get("u");
+const token = params.get("t");
+
+const $ = (id) => document.getElementById(id);
+// Ogni messaggio è una coppia [italiano, spagnolo].
+const show = (icon, title, text) => {
+  $("icon").textContent = icon;
+  $("title").textContent = title[0]; $("titleEs").textContent = title[1];
+  $("text").textContent = text[0]; $("textEs").textContent = text[1];
+};
+let room = null, micOn = false, wakeLock = null;
+
+function refresh() {
+  if (!room) return;
+  const others = room.remoteParticipants.size > 0;
+  const watching = $("screen").style.display === "block";
+  $("message").hidden = watching;
+  if (!others) show("⏳", ["In attesa di Oli", "Esperando a Oli"], ["Appena entra vi sentite subito.", "En cuanto entre os oís enseguida."]);
+  else if (!watching) show("👥", ["Siete in chiamata", "Estáis en llamada"], ["Quando Oli tocca Trasmetti vedi il suo schermo qui.", "Cuando Oli toque Transmitir verás su pantalla aquí."]);
+}
+
+function setMicButton() {
+  $("mic").innerHTML = micOn ? "Mic<small>Micro</small>" : "Muto<small>Silencio</small>";
+  $("mic").className = micOn ? "" : "warn";
+}
+
+async function join() {
+  const { Room, RoomEvent, Track } = LivekitClient;
+  $("join").disabled = true;
+  show("⏳", ["Mi collego…", "Conectando…"], ["", ""]);
+  // webAudioMix: su iPhone Safari il volume di un <audio> è bloccato; passando da WebAudio si regola.
+  room = new Room({ adaptiveStream: { pixelDensity: "screen" }, webAudioMix: true });
+
+  room.on(RoomEvent.TrackSubscribed, (track, publication) => {
+    if (track.kind === Track.Kind.Video && publication.source === Track.Source.ScreenShare) {
+      track.attach($("screen"));
+      $("screen").style.display = "block";
+    } else if (track.kind === Track.Kind.Audio) {
+      $("audio").appendChild(track.attach());
+      track.setVolume(Number($("volume").value));
+    }
+    refresh();
+  });
+  room.on(RoomEvent.TrackUnsubscribed, (track) => {
+    track.detach().forEach((el) => { if (el.id !== "screen") el.remove(); });
+    if (track.kind === Track.Kind.Video) $("screen").style.display = "none";
+    refresh();
+  });
+  room.on(RoomEvent.ParticipantConnected, refresh);
+  room.on(RoomEvent.ParticipantDisconnected, refresh);
+  room.on(RoomEvent.Disconnected, () => left(["Chiamata terminata", "Llamada terminada"], ["Tocca Entra per rientrare.", "Toca Entrar para volver."]));
+
+  try {
+    await room.connect(serverUrl, token);
+    await room.startAudio();
+  } catch (error) {
+    room = null;
+    $("join").disabled = false;
+    show("⚠️", ["Non riesco a collegarmi", "No puedo conectarme"], [String(error.message || error), "Comprueba la conexión y vuelve a intentarlo."]);
+    return;
+  }
+
+  $("join").hidden = true; $("mic").hidden = false; $("leave").hidden = false; $("vol").hidden = false;
+  refresh();
+  try {
+    await room.localParticipant.setMicrophoneEnabled(true);
+    micOn = true;
+  } catch (error) {
+    micOn = false;   // microfono negato: può comunque guardare e ascoltare
+  }
+  setMicButton();
+  try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
+}
+
+function left(title, text) {
+  room = null;
+  $("screen").style.display = "none";
+  $("audio").replaceChildren();
+  $("message").hidden = false;
+  $("join").hidden = false; $("join").disabled = false; $("mic").hidden = true; $("leave").hidden = true; $("vol").hidden = true;
+  show("💞", title, text);
+  wakeLock?.release?.(); wakeLock = null;
+}
+
+$("volume").value = localStorage.getItem("volume") || "1";
+$("volume").oninput = () => {
+  const value = Number($("volume").value);
+  try { localStorage.setItem("volume", String(value)); } catch (_) {}
+  if (!room) return;
+  room.remoteParticipants.forEach((participant) =>
+    participant.audioTrackPublications.forEach((publication) => publication.track?.setVolume(value)));
+};
+$("join").onclick = join;
+$("leave").onclick = () => room?.disconnect();
+$("mic").onclick = async () => {
+  if (!room) return;
+  try {
+    await room.localParticipant.setMicrophoneEnabled(!micOn);
+    micOn = !micOn;
+  } catch (error) {
+    show("🎙️", ["Microfono non disponibile", "Micrófono no disponible"], ["Consenti il microfono a Safari nelle impostazioni del sito.", "Permite el micrófono a Safari en los ajustes del sitio."]);
+    $("message").hidden = false;
+  }
+  setMicButton();
+};
+// iOS rilascia il blocco schermo quando la pagina va in secondo piano: lo riprendo al ritorno.
+document.addEventListener("visibilitychange", async () => {
+  if (room && document.visibilityState === "visible") {
+    try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
+  }
+});
+
+if (!serverUrl || !token) {
+  $("join").disabled = true;
+  show("🔗", ["Link incompleto", "Enlace incompleto"], ["Apri il link completo che ti ha mandato Oli.", "Abre el enlace completo que te mandó Oli."]);
+}
+</script>
+</body>
+</html>
