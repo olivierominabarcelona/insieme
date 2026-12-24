@@ -72,9 +72,24 @@
 <script>
 // L'indirizzo e il token stanno dopo il # del link: il browser non li invia a nessun server,
 // quindi questa pagina in sé non contiene segreti.
-const params = new URLSearchParams(location.hash.slice(1));
-const serverUrl = params.get("u");
-const token = params.get("t");
+// Link corto: #<progetto>.<token> (solo lettere, cifre, punti, trattini).
+// Link vecchio: #u=wss://...&t=<token>.
+let serverUrl = null, token = null;
+{
+  let raw = location.hash.slice(1);
+  try { raw = decodeURIComponent(raw); } catch (_) {}
+  raw = raw.replace(/\s+/g, "");
+  if (raw.includes("=")) {
+    const params = new URLSearchParams(raw);
+    serverUrl = params.get("u");
+    token = params.get("t");
+  } else if (raw.includes(".")) {
+    const dot = raw.indexOf(".");
+    serverUrl = "wss://" + raw.slice(0, dot) + ".livekit.cloud";
+    token = raw.slice(dot + 1);
+  }
+  if (token) token = token.replace(/[^A-Za-z0-9._-]+$/, "");
+}
 
 const $ = (id) => document.getElementById(id);
 const visible = (id) => $(id).style.display === "block";
