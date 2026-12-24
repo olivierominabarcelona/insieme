@@ -14,37 +14,46 @@
     font: 17px/1.4 -apple-system, "SF Pro Rounded", system-ui, sans-serif; }
   body { display: flex; flex-direction: column;
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  #stage { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; }
-  #screen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; display: none; }
+  #stage { flex: 1; min-height: 0; position: relative; display: grid; place-items: center; overflow: hidden; }
+  video { background: #000; display: none; }
+  #screen { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  /* La faccia di Oli: a tutto schermo se non trasmette, in un riquadro se trasmette. */
+  #face { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #face.small { inset: 12px 12px auto auto; width: 108px; height: 162px; border-radius: 16px;
+    box-shadow: 0 4px 18px rgba(0,0,0,.6); z-index: 2; }
+  #me { position: absolute; left: 12px; bottom: 12px; width: 84px; height: 126px; object-fit: cover;
+    border-radius: 14px; border: 1px solid rgba(255,255,255,.25); transform: scaleX(-1); z-index: 2; }
   #message { text-align: center; padding: 32px; max-width: 26em; }
   #message .icon { font-size: 46px; }
   #message h1 { font-size: 26px; margin: 12px 0 8px; font-weight: 800; }
   #message p { margin: 0; color: #9a9aa0; }
   #message .es { color: var(--pink); font-weight: 600; margin: 0 0 14px; }
   #message #textEs { color: #6f6f76; font-style: italic; margin-top: 4px; }
-  button small { display: block; font-weight: 500; opacity: .7; font-size: 13px; }
-  #bar { display: flex; gap: 14px; padding: 16px; }
+  #vol { padding: 10px 20px 0; text-align: center; }
+  #vol input { width: 100%; accent-color: var(--pink); }
+  #vol label { display: block; font-size: 12px; color: #6f6f76; }
+  #bar { display: flex; gap: 10px; padding: 16px; }
   button { flex: 1; min-height: 64px; border: 0; border-radius: 18px; color: #fff;
     background: rgba(255,255,255,.15); font: inherit; font-weight: 700; }
+  button small { display: block; font-weight: 500; opacity: .7; font-size: 13px; }
   button.primary { background: #fff; color: #000; border-radius: 999px; }
   button.warn { background: #ff9f0a; }
   button.danger { background: #ff3b30; }
   button:disabled { opacity: .4; }
-  #vol { padding: 10px 20px 0; text-align: center; }
-  #vol input { width: 100%; accent-color: var(--pink); }
-  #vol label { display: block; font-size: 12px; color: #6f6f76; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
   <div id="stage">
     <video id="screen" playsinline autoplay></video>
+    <video id="face" playsinline autoplay></video>
+    <video id="me" playsinline autoplay muted></video>
     <div id="message">
       <div class="icon" id="icon">💞</div>
       <h1 id="title">Insieme</h1>
       <p class="es" id="titleEs">Juntos</p>
-      <p id="text">Tocca Entra per sentire e vedere quello che scrolla Oli.</p>
-      <p id="textEs">Toca Entrar para oír y ver lo que mira Oli.</p>
+      <p id="text">Tocca Entra per vedere e sentire Oli e quello che scrolla.</p>
+      <p id="textEs">Toca Entrar para ver y oír a Oli y lo que mira.</p>
     </div>
   </div>
   <div id="vol" hidden>
@@ -54,6 +63,7 @@
   <div id="bar">
     <button id="join" class="primary">Entra<small>Entrar</small></button>
     <button id="mic" hidden></button>
+    <button id="cam" hidden></button>
     <button id="leave" class="danger" hidden>Esci<small>Salir</small></button>
   </div>
   <div id="audio"></div>
@@ -67,26 +77,46 @@ const serverUrl = params.get("u");
 const token = params.get("t");
 
 const $ = (id) => document.getElementById(id);
+const visible = (id) => $(id).style.display === "block";
+const setVisible = (id, on) => { $(id).style.display = on ? "block" : "none"; };
 // Ogni messaggio è una coppia [italiano, spagnolo].
 const show = (icon, title, text) => {
   $("icon").textContent = icon;
   $("title").textContent = title[0]; $("titleEs").textContent = title[1];
   $("text").textContent = text[0]; $("textEs").textContent = text[1];
 };
-let room = null, micOn = false, wakeLock = null;
+let room = null, micOn = false, camOn = false, wakeLock = null;
 
 function refresh() {
   if (!room) return;
   const others = room.remoteParticipants.size > 0;
-  const watching = $("screen").style.display === "block";
-  $("message").hidden = watching;
-  if (!others) show("⏳", ["In attesa di Oli", "Esperando a Oli"], ["Appena entra vi sentite subito.", "En cuanto entre os oís enseguida."]);
-  else if (!watching) show("👥", ["Siete in chiamata", "Estáis en llamada"], ["Quando Oli tocca Trasmetti vedi il suo schermo qui.", "Cuando Oli toque Transmitir verás su pantalla aquí."]);
+  const watching = visible("screen");
+  $("face").classList.toggle("small", watching);
+  $("message").hidden = watching || visible("face");
+  if (!others) show("⏳", ["In attesa di Oli", "Esperando a Oli"], ["Appena entra vi vedete e vi sentite subito.", "En cuanto entre os veis y os oís enseguida."]);
+  else show("👥", ["Siete in chiamata", "Estáis en llamada"], ["Quando Oli tocca Trasmetti vedi il suo schermo qui.", "Cuando Oli toque Transmitir verás su pantalla aquí."]);
 }
 
-function setMicButton() {
+function setButtons() {
   $("mic").innerHTML = micOn ? "Mic<small>Micro</small>" : "Muto<small>Silencio</small>";
   $("mic").className = micOn ? "" : "warn";
+  $("cam").innerHTML = camOn ? "Video<small>Vídeo</small>" : "No video<small>Sin vídeo</small>";
+  $("cam").className = camOn ? "" : "warn";
+}
+
+async function setCamera(on) {
+  const { Track } = LivekitClient;
+  try {
+    await room.localParticipant.setCameraEnabled(on, { facingMode: "user", resolution: { width: 960, height: 540, frameRate: 24 } });
+    camOn = on;
+    const mine = room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
+    if (on && mine) mine.attach($("me"));
+    setVisible("me", on && !!mine);
+  } catch (error) {
+    camOn = false;   // fotocamera negata: può comunque guardare, ascoltare e parlare
+    setVisible("me", false);
+  }
+  setButtons();
 }
 
 async function join() {
@@ -97,18 +127,23 @@ async function join() {
   room = new Room({ adaptiveStream: { pixelDensity: "screen" }, webAudioMix: true });
 
   room.on(RoomEvent.TrackSubscribed, (track, publication) => {
-    if (track.kind === Track.Kind.Video && publication.source === Track.Source.ScreenShare) {
-      track.attach($("screen"));
-      $("screen").style.display = "block";
-    } else if (track.kind === Track.Kind.Audio) {
+    if (track.kind === Track.Kind.Audio) {
       $("audio").appendChild(track.attach());
       track.setVolume(Number($("volume").value));
+    } else if (publication.source === Track.Source.ScreenShare) {
+      track.attach($("screen")); setVisible("screen", true);
+    } else {
+      track.attach($("face")); setVisible("face", true);
     }
     refresh();
   });
-  room.on(RoomEvent.TrackUnsubscribed, (track) => {
-    track.detach().forEach((el) => { if (el.id !== "screen") el.remove(); });
-    if (track.kind === Track.Kind.Video) $("screen").style.display = "none";
+  room.on(RoomEvent.TrackUnsubscribed, (track, publication) => {
+    if (track.kind === Track.Kind.Audio) {
+      track.detach().forEach((el) => el.remove());
+    } else {
+      const id = publication.source === Track.Source.ScreenShare ? "screen" : "face";
+      track.detach($(id)); setVisible(id, false);
+    }
     refresh();
   });
   room.on(RoomEvent.ParticipantConnected, refresh);
@@ -125,7 +160,7 @@ async function join() {
     return;
   }
 
-  $("join").hidden = true; $("mic").hidden = false; $("leave").hidden = false; $("vol").hidden = false;
+  $("join").hidden = true; $("mic").hidden = false; $("cam").hidden = false; $("leave").hidden = false; $("vol").hidden = false;
   refresh();
   try {
     await room.localParticipant.setMicrophoneEnabled(true);
@@ -133,16 +168,18 @@ async function join() {
   } catch (error) {
     micOn = false;   // microfono negato: può comunque guardare e ascoltare
   }
-  setMicButton();
+  setButtons();
+  await setCamera(true);
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
 }
 
 function left(title, text) {
-  room = null;
-  $("screen").style.display = "none";
+  room = null; micOn = false; camOn = false;
+  ["screen", "face", "me"].forEach((id) => { setVisible(id, false); $(id).srcObject = null; });
   $("audio").replaceChildren();
   $("message").hidden = false;
-  $("join").hidden = false; $("join").disabled = false; $("mic").hidden = true; $("leave").hidden = true; $("vol").hidden = true;
+  $("join").hidden = false; $("join").disabled = false;
+  $("mic").hidden = true; $("cam").hidden = true; $("leave").hidden = true; $("vol").hidden = true;
   show("💞", title, text);
   wakeLock?.release?.(); wakeLock = null;
 }
@@ -157,6 +194,7 @@ $("volume").oninput = () => {
 };
 $("join").onclick = join;
 $("leave").onclick = () => room?.disconnect();
+$("cam").onclick = () => { if (room) setCamera(!camOn); };
 $("mic").onclick = async () => {
   if (!room) return;
   try {
@@ -166,7 +204,7 @@ $("mic").onclick = async () => {
     show("🎙️", ["Microfono non disponibile", "Micrófono no disponible"], ["Consenti il microfono a Safari nelle impostazioni del sito.", "Permite el micrófono a Safari en los ajustes del sitio."]);
     $("message").hidden = false;
   }
-  setMicButton();
+  setButtons();
 };
 // iOS rilascia il blocco schermo quando la pagina va in secondo piano: lo riprendo al ritorno.
 document.addEventListener("visibilitychange", async () => {
