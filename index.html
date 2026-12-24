@@ -100,7 +100,8 @@ const show = (icon, title, text) => {
   $("title").textContent = title[0]; $("titleEs").textContent = title[1];
   $("text").textContent = text[0]; $("textEs").textContent = text[1];
 };
-let room = null, micOn = false, camOn = false, wakeLock = null;
+let room = null, micOn = false, camOn = false, wakeLock = null, audioCtx = null;
+const CAMERA = { facingMode: "user", resolution: { width: 960, height: 540, frameRate: 24 } };
 
 function refresh() {
   if (!room) return;
@@ -119,27 +120,76 @@ function setButtons() {
   $("cam").className = camOn ? "" : "warn";
 }
 
+function showMe() {
+  const mine = room?.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera)?.track;
+  if (camOn && mine) mine.attach($("me"));
+  setVisible("me", camOn && !!mine);
+}
+
 async function setCamera(on) {
-  const { Track } = LivekitClient;
   try {
-    await room.localParticipant.setCameraEnabled(on, { facingMode: "user", resolution: { width: 960, height: 540, frameRate: 24 } });
+    await room.localParticipant.setCameraEnabled(on, CAMERA);
     camOn = on;
-    const mine = room.localParticipant.getTrackPublication(Track.Source.Camera)?.track;
-    if (on && mine) mine.attach($("me"));
-    setVisible("me", on && !!mine);
   } catch (error) {
     camOn = false;   // fotocamera negata: può comunque guardare, ascoltare e parlare
-    setVisible("me", false);
   }
+  showMe();
   setButtons();
+}
+
+// Spia del microfono: il bordo del pulsante Mic si accende di verde quando il microfono sente qualcosa.
+// Se resta a zero assoluto per qualche secondo (su iPhone Safari capita che la cattura parta muta),
+// il microfono viene riavviato da solo, una volta.
+let meter = null, meterTimer = null, silentSince = 0, micRestarted = false;
+function watchMic() {
+  clearInterval(meterTimer);
+  silentSince = 0;
+  meterTimer = setInterval(async () => {
+    const button = $("mic");
+    const track = room?.localParticipant.getTrackPublication(LivekitClient.Track.Source.Microphone)?.track;
+    const media = track?.mediaStreamTrack;
+    if (!room || !micOn || !media || !audioCtx) { button.style.boxShadow = ""; meter = null; return; }
+    if (!meter || meter.media !== media) {
+      try {
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        audioCtx.createMediaStreamSource(new MediaStream([media])).connect(analyser);
+        meter = { media, analyser, data: new Float32Array(analyser.fftSize) };
+      } catch (_) { return; }
+    }
+    if (audioCtx.state !== "running") { try { await audioCtx.resume(); } catch (_) {} }
+    meter.analyser.getFloatTimeDomainData(meter.data);
+    let sum = 0;
+    for (const v of meter.data) sum += v * v;
+    const level = Math.sqrt(sum / meter.data.length);
+    button.style.boxShadow = level > 0.01 ? "0 0 0 3px #34c759" : "";
+    const dead = media.muted || media.readyState !== "live" || level < 1e-6;
+    if (!dead) { silentSince = 0; return; }
+    if (!silentSince) silentSince = Date.now();
+    if (Date.now() - silentSince > 4000 && !micRestarted) {
+      micRestarted = true; silentSince = 0; meter = null;
+      try {
+        await room.localParticipant.setMicrophoneEnabled(false);
+        await room.localParticipant.setMicrophoneEnabled(true);
+      } catch (_) {}
+    }
+  }, 250);
 }
 
 async function join() {
   const { Room, RoomEvent, Track } = LivekitClient;
   $("join").disabled = true;
+  // Creato dentro il tocco su Entra, altrimenti Safari lo lascia sospeso.
+  try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (_) {}
+  micRestarted = false;
   show("⏳", ["Mi collego…", "Conectando…"], ["", ""]);
   // webAudioMix: su iPhone Safari il volume di un <audio> è bloccato; passando da WebAudio si regola.
-  room = new Room({ adaptiveStream: { pixelDensity: "screen" }, webAudioMix: true });
+  room = new Room({
+    adaptiveStream: { pixelDensity: "screen" },
+    webAudioMix: true,
+    videoCaptureDefaults: CAMERA,
+    audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
 
   room.on(RoomEvent.TrackSubscribed, (track, publication) => {
     if (track.kind === Track.Kind.Audio) {
@@ -177,19 +227,30 @@ async function join() {
 
   $("join").hidden = true; $("mic").hidden = false; $("cam").hidden = false; $("leave").hidden = false; $("vol").hidden = false;
   refresh();
+  // Microfono e fotocamera chiesti insieme, in una sola richiesta: su iPhone Safari
+  // due richieste separate possono lasciare muta la prima.
   try {
-    await room.localParticipant.setMicrophoneEnabled(true);
-    micOn = true;
+    await room.localParticipant.enableCameraAndMicrophone();
+    micOn = true; camOn = true;
+    showMe();
+    setButtons();
   } catch (error) {
-    micOn = false;   // microfono negato: può comunque guardare e ascoltare
+    try {
+      await room.localParticipant.setMicrophoneEnabled(true);
+      micOn = true;
+    } catch (_) {
+      micOn = false;   // microfono negato: può comunque guardare e ascoltare
+    }
+    setButtons();
+    await setCamera(true);
   }
-  setButtons();
-  await setCamera(true);
+  watchMic();
   try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (_) {}
 }
 
 function left(title, text) {
   room = null; micOn = false; camOn = false;
+  clearInterval(meterTimer); meter = null; $("mic").style.boxShadow = "";
   ["screen", "face", "me"].forEach((id) => { setVisible(id, false); $(id).srcObject = null; });
   $("audio").replaceChildren();
   $("message").hidden = false;
